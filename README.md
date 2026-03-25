@@ -25,6 +25,43 @@ The KGB set parametrizes the orbits of the maximal compact subgroup K on the fla
 
 ---
 
+## Setup
+
+### Standalone use (`kgb.py`, `kgb_compute.py`, `test_kgb.py`)
+
+These three files have no dependencies. Clone anywhere and run:
+
+```bash
+git clone https://github.com/your-username/kgb-python
+cd kgb-python
+python3 test_kgb.py
+```
+
+### With Atlas validation (`compare_kgb.py`)
+
+`compare_kgb.py` calls the C++ `atlas` binary. The simplest setup is to place this repo **inside your Atlas installation directory**:
+
+```
+atlasofliegroups/          ← Atlas installation root
+├── atlas                  ← Atlas binary (build with: make)
+├── atlas-scripts/         ← Atlas scripts directory
+├── kgb.py                 ← clone this repo's files here
+├── kgb_compute.py
+├── test_kgb.py
+└── compare_kgb.py
+```
+
+To get Atlas: [www.liegroups.org/software/download](http://www.liegroups.org/software/download).
+
+Alternatively, keep the files anywhere and edit the two constants at the top of `compare_kgb.py`:
+
+```python
+ATLAS_BIN     = "/path/to/your/atlas"
+ATLAS_SCRIPTS = "/path/to/your/atlas-scripts"
+```
+
+---
+
 ## Quick Start
 
 ```bash
