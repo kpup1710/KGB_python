@@ -1,0 +1,39 @@
+# Atlas C++ binary and source tree
+atlas
+sources/
+cwebx/
+archive/
+doc/
+messages/
+atlas-scripts/
+
+# Atlas build / config / distribution scripts
+Makefile
+configure
+make_distribution.sh
+check-scripts.sh
+getversion.pl
+distr_Makefile
+distr_INSTALL
+
+# Atlas legacy / misc
+Fokko
+TODO
+INSTALL
+COPYRIGHT
+LICENSE
+README
+
+# C++ build artefacts
+*.[od]
+*.out
+*.a
+*.so
+
+# macOS
+.DS_Store
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
