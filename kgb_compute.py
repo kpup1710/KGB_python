@@ -395,36 +395,39 @@ class TitsCoset:
     and the grading_offset (base grading of δ-fixed simple roots).
     """
 
-    def __init__(self, W: WeylGroup, twist: List[int], base_grading: List[int]):
+    def __init__(self, W: WeylGroup, twist: List[int], base_grading: List[int],
+                 simple_roots_int: Optional[List[List[int]]] = None,
+                 simple_coroots_int: Optional[List[List[int]]] = None):
         """
         Parameters
         ----------
-        W             : WeylGroup
-        twist         : permutation of generators (diagram automorphism δ)
-        base_grading  : grading_offset[s] = 1 iff root s is noncompact in base
-                        (in C++ this is set to 1 iff twist[s]==s for the default
-                        adjoint-group TitsCoset, but the user may supply any grading)
+        W                  : WeylGroup
+        twist              : permutation of generators (diagram automorphism δ)
+        base_grading       : grading_offset[s] = 1 iff root s is noncompact in base
+        simple_roots_int   : integer simple root vectors (columns of root matrix)
+                             If None, uses row s of Cartan mod 2 (default SC form)
+        simple_coroots_int : integer simple coroot vectors
+                             If None, uses e_s (default SC form)
         """
         self.W = W
         self.n = W.n
         self.twist = twist
 
-        # Simply-connected (SC) TitsGroup:
-        #   simpleRoot[s]   = row s of Cartan matrix (mod 2)
-        #                     [= α_s as linear functional on coweights]
-        #   simpleCoroot[s] = e_s  (s-th basis vector)
-        #                     [= α_s^∨ in coroot basis]
-        #
-        # This mirrors rd.simpleRoot(s) / rd.simpleCoroot(s) in the C++
-        # TitsGroup constructor for a simply-connected root datum.
-        self.sR: List[TBin] = [
-            tuple(int(W.cartan[s][j]) % 2 for j in range(self.n))
-            for s in range(self.n)
-        ]
-        self.sCR: List[TBin] = [
-            tuple(1 if j == s else 0 for j in range(self.n))
-            for s in range(self.n)
-        ]
+        if simple_roots_int is not None:
+            self.sR = [tuple(x % 2 for x in simple_roots_int[s]) for s in range(self.n)]
+            self._sR_int = simple_roots_int
+        else:
+            self.sR = [tuple(int(W.cartan[s][j]) % 2 for j in range(self.n))
+                       for s in range(self.n)]
+            self._sR_int = None
+
+        if simple_coroots_int is not None:
+            self.sCR = [tuple(x % 2 for x in simple_coroots_int[s]) for s in range(self.n)]
+            self._sCR_int = simple_coroots_int
+        else:
+            self.sCR = [tuple(1 if j == s else 0 for j in range(self.n))
+                        for s in range(self.n)]
+            self._sCR_int = None
 
         self.grading_offset: List[int] = list(base_grading)
 
@@ -453,13 +456,23 @@ class TitsCoset:
         cartan = self.W.cartan
 
         # Build integer M_cow(w) = product of coweight reflection matrices.
-        # _reflection_mat(cartan, s)[i][j] = δ_{ij} - δ_{is} A[s][j].
+        # For a root datum with explicit simple roots/coroots:
+        #   R_s[i][j] = δ_{ij} - coroot_s[i] * root_s[j]
+        # For default SC form: coroot_s = e_s, root_s = row s of Cartan
+        #   => R_s[i][j] = δ_{ij} - δ_{is} * Cartan[s][j]
         M: List[List[int]] = [[1 if i == j else 0 for j in range(n)]
                                for i in range(n)]
         for s in self.W.word(w_idx):
-            R = [[(1 if i == j else 0) - (int(cartan[s][j]) if i == s else 0)
-                  for j in range(n)]
-                 for i in range(n)]
+            if self._sR_int is not None and self._sCR_int is not None:
+                rs = self._sR_int[s]
+                crs = self._sCR_int[s]
+                R = [[(1 if i == j else 0) - crs[i] * rs[j]
+                      for j in range(n)]
+                     for i in range(n)]
+            else:
+                R = [[(1 if i == j else 0) - (int(cartan[s][j]) if i == s else 0)
+                      for j in range(n)]
+                     for i in range(n)]
             M = [[sum(M[i][k] * R[k][j] for k in range(n)) for j in range(n)]
                  for i in range(n)]
 
@@ -557,6 +570,126 @@ class TitsCoset:
         Mirrors TitsCoset::Cayley_transform in tits.h.
         """
         return self.sigma_mult(s, t, w_idx)
+
+
+# ---------------------------------------------------------------------------
+# Cartan class canonicalization (mirrors InnerClass::canonicalize)
+# ---------------------------------------------------------------------------
+
+def _all_positive_roots(W: WeylGroup) -> List[Tuple[int, ...]]:
+    """
+    Enumerate all positive roots as weight vectors in the simple root basis.
+    Simple root s = unit vector e_s.  All positive roots are non-negative
+    integer combinations of simple roots.
+    Uses BFS: start with simple roots; apply all simple reflections that
+    increase the root (i.e., don't make any entry negative to a larger degree).
+    """
+    n = W.n
+    # Simple root s = e_s as tuple
+    roots: List[Tuple[int, ...]] = []
+    seen: set = set()
+    queue: List[Tuple[int, ...]] = [tuple(1 if i == s else 0 for i in range(n))
+                                     for s in range(n)]
+    for r in queue:
+        if r not in seen:
+            seen.add(r)
+            roots.append(r)
+    i = 0
+    while i < len(queue):
+        alpha = queue[i]; i += 1
+        for s in range(n):
+            # s-reflection: alpha - <coroot_s, alpha> * alpha_s
+            # <coroot_s, alpha> = sum_j Cartan[s][j] * alpha[j]
+            dot = sum(int(W.cartan[s][j]) * alpha[j] for j in range(n))
+            new_alpha = tuple(alpha[j] - (dot * (1 if j == s else 0)) for j in range(n))
+            # positive root = all entries >= 0 and at least one > 0
+            if all(x >= 0 for x in new_alpha) and any(x > 0 for x in new_alpha):
+                if new_alpha not in seen:
+                    seen.add(new_alpha)
+                    roots.append(new_alpha)
+                    queue.append(new_alpha)
+    return roots
+
+
+def _canonicalize_involution(w_idx: int, W: WeylGroup, twist: List[int]) -> int:
+    """
+    Apply Atlas's canonicalize algorithm to a twisted involution.
+    Returns the w_idx of the canonical representative.
+
+    Mirrors InnerClass::canonicalize (innerclass.cpp line 740).
+
+    For trivial twist: theta(alpha) = M_w * alpha in simple root basis.
+    Real root: theta(alpha) = -alpha.
+    Imaginary root: theta(alpha) = alpha.
+    """
+    n = W.n
+    pos_roots = _all_positive_roots(W)
+    cartan = W.cartan
+    sigma = w_idx  # current involution (will be modified by twisted conjugations)
+
+    def twisted_conjugate(s: int, w: int) -> int:
+        """s · w · twist(s) twisted conjugation."""
+        w2, _ = W.left_multiply(w, s)
+        w3, _ = W.right_multiply(w2, twist[s])
+        return w3
+
+    def root_sum(root_type: str) -> List[int]:
+        """Sum of positive roots of given type ('real' or 'imaginary')."""
+        M = W.elts[sigma]
+        total = [0] * n
+        for alpha in pos_roots:
+            # theta(alpha) = M * alpha
+            t_alpha = tuple(sum(M[i][j] * alpha[j] for j in range(n)) for i in range(n))
+            if root_type == 'real' and t_alpha == tuple(-x for x in alpha):
+                for i in range(n): total[i] += alpha[i]
+            elif root_type == 'imaginary' and t_alpha == alpha:
+                for i in range(n): total[i] += alpha[i]
+        return total
+
+    def coroot_dot(s: int, v: List[int]) -> int:
+        """<simpleCoroot(s), v> = sum_j Cartan[s][j] * v[j]"""
+        return sum(int(cartan[s][j]) * v[j] for j in range(n))
+
+    def theta_of_simple(s: int) -> Tuple[int, ...]:
+        """theta(alpha_s) = M_sigma * e_s = column s of M_sigma."""
+        M = W.elts[sigma]
+        return tuple(M[i][s] for i in range(n))
+
+    def is_neg_root(alpha: Tuple[int, ...]) -> bool:
+        return all(x <= 0 for x in alpha) and any(x < 0 for x in alpha)
+
+    # Phase 1: make rrs dominant, then irs for generators orthogonal to rrs.
+    gens = list(range(n))
+    changed = True
+    while changed:
+        changed = False
+        for s in gens:
+            rrs = root_sum('real')
+            irs = root_sum('imaginary')
+            c_rrs = coroot_dot(s, rrs)
+            c_irs = coroot_dot(s, irs)
+            if c_rrs < 0 or (c_rrs == 0 and c_irs < 0):
+                sigma = twisted_conjugate(s, sigma)
+                changed = True
+                break  # restart
+
+    # Reduce gens to those orthogonal to both rrs and irs
+    rrs = root_sum('real')
+    irs = root_sum('imaginary')
+    gens = [s for s in gens if coroot_dot(s, rrs) == 0 and coroot_dot(s, irs) == 0]
+
+    # Phase 2: make theta fix the dominant chamber for complex roots.
+    changed = True
+    while changed:
+        changed = False
+        for s in gens:
+            t_alpha_s = theta_of_simple(twist[s])  # theta(delta(alpha_s))
+            if is_neg_root(t_alpha_s):
+                sigma = twisted_conjugate(s, sigma)
+                changed = True
+                break  # restart
+
+    return sigma
 
 
 # ---------------------------------------------------------------------------
@@ -740,8 +873,11 @@ def _compute_kgb_bfs(tc: TitsCoset, seed: TitsElt,
     # Group elements by (w_idx): same w = same tau-packet.
     from itertools import groupby
 
-    # Build a canonical ordering: sort by (inv_len, w_idx, torus).
-    sorted_order = sorted(range(size), key=lambda i: (inv_len_of[i], elts[i][1], elts[i][0]))
+    # Build a canonical ordering: sort by (inv_len, W_length, -w_idx, bfs_index).
+    # This replicates Atlas's involution ordering: first by involution length,
+    # then by Weyl length, then by Atlas WeylElt comparison (which reverses w_idx
+    # for BFS-generated Weyl groups), then by BFS discovery order within tau-packet.
+    sorted_order = sorted(range(size), key=lambda i: (inv_len_of[i], W.length[elts[i][1]], -elts[i][1], i))
     # sorted_order[new_x] = old_x
 
     old_to_new = [0] * size
@@ -797,6 +933,41 @@ def _compute_kgb_bfs(tc: TitsCoset, seed: TitsElt,
         for w in actual_w_idxs
     ]
 
+    # ----------------------------------------------------------------
+    # Compute Cartan classes using Atlas canonicalize algorithm.
+    # Two tau-packets are in the same Cartan class iff their canonical
+    # involutions (via _canonicalize_involution) are equal.
+    # ----------------------------------------------------------------
+    canonical_of_w: Dict[int, int] = {
+        w_idx_cc: _canonicalize_involution(w_idx_cc, W, tc.twist)
+        for w_idx_cc in actual_w_idxs
+    }
+
+    # Assign Cartan class numbers in first-seen order of canonical w_idx.
+    cartan_class_of_w: Dict[int, int] = {}
+    next_cc = 0
+    canon_to_cc: Dict[int, int] = {}
+    for w_idx_cc in actual_w_idxs:
+        canon = canonical_of_w[w_idx_cc]
+        if canon not in canon_to_cc:
+            canon_to_cc[canon] = next_cc
+            next_cc += 1
+        cartan_class_of_w[w_idx_cc] = canon_to_cc[canon]
+
+    # Per-element Cartan class.
+    cartan_class_of_x = [
+        cartan_class_of_w[elts[sorted_order[new_x]][1]]
+        for new_x in range(size)
+    ]
+
+    # Mark canonical tau-packet of each Cartan class.
+    # Atlas marks with '#' the element(s) whose involution equals
+    # involution_of_Cartan(cc) = the canonical representative of the class.
+    is_canonical_inv: List[bool] = [
+        (w_idx_cc == canonical_of_w[w_idx_cc])
+        for w_idx_cc in actual_w_idxs
+    ]
+
     kgb_obj = KGB.from_tables(
         rank=n,
         cross_table=cross_table,
@@ -809,9 +980,11 @@ def _compute_kgb_bfs(tc: TitsCoset, seed: TitsElt,
     )
 
     # Attach display metadata used by print_kgb().
-    kgb_obj._base_grading = list(base_grading)
-    kgb_obj._torus_parts  = torus_sorted
-    kgb_obj._inv_words    = inv_words_sorted   # one entry per tau-packet
+    kgb_obj._base_grading    = list(base_grading)
+    kgb_obj._torus_parts     = torus_sorted
+    kgb_obj._inv_words       = inv_words_sorted   # one entry per tau-packet
+    kgb_obj._cartan_class_x  = cartan_class_of_x  # one entry per KGB element
+    kgb_obj._is_canonical_inv = is_canonical_inv  # one entry per tau-packet
 
     return kgb_obj
 
@@ -937,6 +1110,101 @@ def compute_kgb(
 
 
 # ---------------------------------------------------------------------------
+# GF(2) solver and SU(p,q) parameter computation
+# ---------------------------------------------------------------------------
+
+def _gf2_solve(rows: List[List[int]], rhs: List[int], n: int) -> Tuple[int, ...]:
+    """
+    Solve rows * x = rhs over GF(2).  Free variables are set to 0.
+    Returns x as a tuple of 0/1 ints.
+    """
+    r = len(rhs)
+    aug = [list(rows[i]) + [rhs[i] % 2] for i in range(r)]
+    pivot_cols: List[Tuple[int, int]] = []
+    row = 0
+    for col in range(n):
+        pivot = next((i for i in range(row, r) if aug[i][col] % 2 == 1), None)
+        if pivot is None:
+            continue
+        aug[row], aug[pivot] = aug[pivot], aug[row]
+        pivot_cols.append((col, row))
+        for i in range(r):
+            if i != row and aug[i][col] % 2 == 1:
+                aug[i] = [(aug[i][j] + aug[row][j]) % 2 for j in range(n + 1)]
+        row += 1
+    x = [0] * n
+    for col, pr in pivot_cols:
+        x[col] = aug[pr][n]
+    return tuple(x)
+
+
+def _su_params(p: int, q: int):
+    """
+    Compute Atlas-compatible TitsCoset parameters for SU(p, q):
+      sR_int, sCR_int, grading_offset, x0_torus_part
+
+    Returns (sR_int, sCR_int, grading_offset, x0)
+    where sR_int[s] and sCR_int[s] are lists of ints (SL_roots/SL_coroots columns),
+    grading_offset is a list of 0/1, and x0 is a tuple of 0/1.
+    """
+    n = p + q   # size of SL(n)
+    r = n - 1   # semisimple rank
+
+    # SL_roots(n): column s = e_s - e_{s+1} except last col adds e_0
+    # SL_coroots(n): column s = e_s - e_{s+1}
+    sR_int = []
+    sCR_int = []
+    for s in range(r):
+        col_r = [(1 if i == s else 0) - (1 if i == s + 1 else 0) + (1 if s == r - 1 else 0)
+                 for i in range(r)]
+        col_cr = [(1 if i == s else 0) - (1 if i == s + 1 else 0)
+                  for i in range(r)]
+        sR_int.append(col_r)
+        sCR_int.append(col_cr)
+
+    # Fundamental coweights for SL(n): ω_s^∨[i] = (n-s-1)/n if i<=s else -(s+1)/n
+    # some_coch = sum of ω_s^∨ for s in repr_compact
+    # For trivial inner class, stable_log = fractional part mod 1
+    # => some_coch_num[i] = (sum) mod n, den = n
+
+    if n % 2 == 1:
+        repr_compact = list(range(r))
+    else:
+        if q % 2 == 0:
+            repr_compact = list(range(r))
+        else:
+            repr_compact = list(range(max(0, n - 3)))
+
+    coch_num = [0] * r
+    for s in repr_compact:
+        for i in range(r):
+            coch_num[i] += (n - s - 1) if i <= s else -(s + 1)
+
+    some_coch_num = [x % n for x in coch_num]
+
+    # grading_offset[s] = 1 iff dot(some_coch, sR_int[s]) / n is even integer
+    grading_offset = []
+    for s in range(r):
+        dot = sum(some_coch_num[i] * sR_int[s][i] for i in range(r))
+        val = dot // n
+        grading_offset.append(1 if val % 2 == 0 else 0)
+
+    # rf_cpt: compact roots at x0 for SU(p,q) real form
+    # SU(p,q) has p-q-1 compact roots (when p > q+1), starting from root 0
+    num_compact = max(0, p - q - 1)
+    rf_cpt = [1 if s < num_compact else 0 for s in range(r)]
+
+    # diff = (1 - grading_offset[s]) XOR rf_cpt[s]
+    diff = [(1 - grading_offset[s]) ^ rf_cpt[s] for s in range(r)]
+
+    # x0 = grading_shift_repr(diff): solve sR_mod2 * t = diff over GF(2)
+    sR_mod2 = [[x % 2 for x in sR_int[s]] for s in range(r)]
+    x0 = _gf2_solve(sR_mod2, diff, r)
+
+    return sR_int, sCR_int, grading_offset, x0
+
+
+# ---------------------------------------------------------------------------
 # Convenience constructors for unitary groups su(p, q)
 # ---------------------------------------------------------------------------
 
@@ -981,16 +1249,20 @@ def su(p: int, q: int) -> KGB:
     if p + q == 0:
         raise ValueError("p + q must be at least 1")
 
-    n = p + q - 1  # semisimple rank of A_{p+q-1}
+    r = p + q - 1  # semisimple rank of A_{p+q-1}
 
-    if n == 0:
+    if r == 0:
         return compute_kgb(())
 
-    cartan = lie_type(f"A{n}")
-    # Base grading: first min(2*q, n) generators are noncompact (grade 1).
-    ones = min(2 * q, n)
-    base_grading = [1 if s < ones else 0 for s in range(n)]
-    return compute_kgb(cartan, twist=list(range(n)), base_grading=base_grading)
+    cartan = lie_type(f"A{r}")
+    sR_int, sCR_int, grading_offset, x0 = _su_params(p, q)
+
+    W = WeylGroup(cartan)
+    tc = TitsCoset(W, list(range(r)), grading_offset,
+                   simple_roots_int=sR_int, simple_coroots_int=sCR_int)
+
+    seed: TitsElt = (x0, _mat_id(r))
+    return _compute_kgb_bfs(tc, seed, grading_offset)
 
 
 # ---------------------------------------------------------------------------
@@ -1066,7 +1338,18 @@ def print_kgb(kgb: KGB, base_grading: Optional[List[int]] = None) -> None:
         # Twisted involution word in Atlas canonical format
         word_str = inv_words[inv_idx] if inv_words is not None else ""
 
-        tail = f"{fiber}#{inv_idx} {word_str}".strip() if word_str else f"{fiber}#{inv_idx}"
+        # Cartan class display: "#N" if this tau-packet is canonical for its
+        # Cartan class, else " N" (space + number), matching Atlas var_print_KGB.
+        cartan_class_x  = getattr(kgb, '_cartan_class_x',  None)
+        is_canonical_inv = getattr(kgb, '_is_canonical_inv', None)
+        if cartan_class_x is not None and is_canonical_inv is not None:
+            cc = cartan_class_x[x]
+            marker = '#' if is_canonical_inv[inv_idx] else ' '
+            cc_str = f"{marker}{cc}"
+        else:
+            cc_str = f"#{inv_idx}"
+
+        tail = f"{fiber}{cc_str} {word_str}".strip() if word_str else f"{fiber}{cc_str}"
         print(f"{x:{idx_w}d}:  {length}  [{statuses}]  {crosses}    {cayleys}  {tail}")
 
 
